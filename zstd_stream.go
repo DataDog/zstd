@@ -327,6 +327,25 @@ func (w *Writer) SetNbWorkers(n int) error {
 	return nil
 }
 
+// SetChecksum controls whether the frame ends with a 32 bit content checksum.
+// It is off by default, which matches the other compression functions of this
+// package. The zstd command line tool turns it on by default. It has to be
+// called before the first Write.
+func (w *Writer) SetChecksum(enabled bool) error {
+	if w.firstError != nil {
+		return w.firstError
+	}
+	v := 0
+	if enabled {
+		v = 1
+	}
+	if err := getError(int(C.ZSTD_CCtx_setParameter(w.ctx, C.ZSTD_c_checksumFlag, C.int(v)))); err != nil {
+		w.firstError = err
+		return err
+	}
+	return nil
+}
+
 // cSize is the recommended size of reader.compressionBuffer. This func and
 // invocation allow for a one-time check for validity.
 var cSize = func() int {

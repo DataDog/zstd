@@ -139,6 +139,56 @@ func CompressLevel(dst, src []byte, level int) ([]byte, error) {
 	return dst[:written], nil
 }
 
+// CompressLevelChecksum is the same as CompressLevel but also appends a 32 bit
+// content checksum to the frame, like the zstd command line tool does by
+// default. The decompression functions verify the checksum when it is present
+// and return an error if the payload was corrupted.
+func CompressLevelChecksum(dst, src []byte, level int) ([]byte, error) {
+	cctx := C.ZSTD_createCCtx()
+	if cctx == nil {
+		return nil, errors.New("zstd: could not allocate a compression context")
+	}
+	defer C.ZSTD_freeCCtx(cctx)
+	return compressChecksum(cctx, dst, src, level)
+}
+
+// compressChecksum compresses src with a checksum using the parameters it sets
+// on cctx. Any parameter left over on cctx from a previous call is discarded.
+func compressChecksum(cctx *C.ZSTD_CCtx, dst, src []byte, level int) ([]byte, error) {
+	if err := getError(int(C.ZSTD_CCtx_reset(cctx, C.ZSTD_reset_session_and_parameters))); err != nil {
+		return nil, err
+	}
+	if err := getError(int(C.ZSTD_CCtx_setParameter(cctx, C.ZSTD_c_compressionLevel, C.int(level)))); err != nil {
+		return nil, err
+	}
+	if err := getError(int(C.ZSTD_CCtx_setParameter(cctx, C.ZSTD_c_checksumFlag, 1))); err != nil {
+		return nil, err
+	}
+
+	bound := CompressBound(len(src))
+	if cap(dst) >= bound {
+		dst = dst[0:bound] // Reuse dst buffer
+	} else {
+		dst = make([]byte, bound)
+	}
+
+	// Same special case for empty input as in CompressLevel.
+	var srcPtr unsafe.Pointer
+	if len(src) > 0 {
+		srcPtr = unsafe.Pointer(&src[0])
+	}
+	written := int(C.ZSTD_compress2(
+		cctx,
+		unsafe.Pointer(&dst[0]),
+		C.size_t(len(dst)),
+		srcPtr,
+		C.size_t(len(src))))
+	if err := getError(written); err != nil {
+		return nil, err
+	}
+	return dst[:written], nil
+}
+
 // Decompress src into dst.  If you have a buffer to use, you can pass it to
 // prevent allocation.  If it is too small, or if nil is passed, a new buffer
 // will be allocated and returned.
