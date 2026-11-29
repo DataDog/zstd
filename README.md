@@ -52,6 +52,12 @@ CompressLevel(dst, src []byte, level int) ([]byte, error)
 ```
 
 ```go
+// CompressLevelChecksum is the same as CompressLevel but also appends a content
+// checksum to the frame. Decompress and the streaming Reader verify it.
+CompressLevelChecksum(dst, src []byte, level int) ([]byte, error)
+```
+
+```go
 // Decompress will decompress your payload into dst.
 // If you already have a buffer allocated, you can pass it to prevent allocation
 // If not, you can pass nil as dst (allocates a 4*src size as default).

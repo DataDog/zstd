@@ -20,6 +20,10 @@ type Ctx interface {
 	// CompressLevel is the same as Compress but you can pass a compression level
 	CompressLevel(dst, src []byte, level int) ([]byte, error)
 
+	// CompressLevelChecksum is the same as CompressLevel but also appends a
+	// content checksum to the frame. Decompression verifies it.
+	CompressLevelChecksum(dst, src []byte, level int) ([]byte, error)
+
 	// Decompress src into dst.  If you have a buffer to use, you can pass it to
 	// prevent allocation.  If it is too small, or if nil is passed, a new buffer
 	// will be allocated and returned.
@@ -103,6 +107,10 @@ func (c *ctx) CompressLevel(dst, src []byte, level int) ([]byte, error) {
 		return nil, err
 	}
 	return dst[:written], nil
+}
+
+func (c *ctx) CompressLevelChecksum(dst, src []byte, level int) ([]byte, error) {
+	return compressChecksum(c.cctx, dst, src, level)
 }
 
 func (c *ctx) Decompress(dst, src []byte) ([]byte, error) {
