@@ -187,7 +187,7 @@ func Decompress(dst, src []byte) ([]byte, error) {
 // dst is too small, DecompressInto errors.
 func DecompressInto(dst, src []byte) (int, error) {
 	written := int(C.ZSTD_decompress(
-		unsafe.Pointer(&dst[0]),
+		unsafe.Pointer(unsafe.SliceData(dst)),
 		C.size_t(len(dst)),
 		unsafe.Pointer(&src[0]),
 		C.size_t(len(src))))

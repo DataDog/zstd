@@ -233,3 +233,37 @@ func BenchmarkCtxDecompression(b *testing.B) {
 		b.StartTimer()
 	}
 }
+
+// An empty frame still has compressed bytes, but needs no destination space.
+func TestDecompressIntoZeroLengthDestination(t *testing.T) {
+	emptyFrame, err := Compress(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonemptyFrame, err := Compress(nil, []byte("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := NewCtx()
+	for _, tt := range []struct {
+		name       string
+		decompress func(dst, src []byte) (int, error)
+	}{
+		{"package", DecompressInto},
+		{"context", ctx.DecompressInto},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if n, err := tt.decompress(nil, emptyFrame); n != 0 || err != nil {
+				t.Fatalf("decompressing an empty frame: got (%d, %v), want (0, nil)", n, err)
+			}
+			buf := []byte("x")
+			if _, err := tt.decompress(buf[:0], nonemptyFrame); !IsDstSizeTooSmallError(err) {
+				t.Fatalf("decompressing a nonempty frame: got %v, want destination too small", err)
+			}
+			if buf[0] != 'x' {
+				t.Fatalf("decompression wrote beyond the destination length: %q", buf)
+			}
+		})
+	}
+}
