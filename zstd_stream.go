@@ -72,6 +72,8 @@ import (
 
 var errShortRead = errors.New("short read")
 var errReaderClosed = errors.New("Reader is closed")
+var errWriterClosed = errors.New("Writer is closed")
+var errSrcSizeWrong = errors.New("Src size is incorrect")
 var ErrNoParallelSupport = errors.New("No parallel support")
 
 // Writer is an io.WriteCloser that zstd-compresses its input.
@@ -84,6 +86,8 @@ type Writer struct {
 	firstError       error
 	underlyingWriter io.Writer
 	resultBuffer     *C.compressStream2_result
+	pledgedNonZero   bool
+	hasWritten       bool
 }
 
 func resize(in []byte, newSize int) []byte {
@@ -203,6 +207,7 @@ func (w *Writer) Write(p []byte) (int, error) {
 
 		}
 	}
+	w.hasWritten = true
 
 	// Write to underlying buffer
 	_, err := w.underlyingWriter.Write(w.dstBuffer[:dstoff])
@@ -268,6 +273,15 @@ func (w *Writer) Close() error {
 		return w.firstError
 	}
 
+	if w.pledgedNonZero && !w.hasWritten {
+		// Calling ZSTD_e_end before any Write makes libzstd treat the stream as a
+		// one-shot empty compress and ignore the pledged size instead of erroring.
+		w.firstError = errSrcSizeWrong
+		C.ZSTD_freeCStream(w.ctx)
+		w.ctx = nil
+		return errSrcSizeWrong
+	}
+
 	ret := 1 // So we loop at least once
 	for ret > 0 {
 		C.ZSTD_compressStream2_finish(
@@ -303,6 +317,28 @@ func (w *Writer) Close() error {
 	err := getError(int(C.ZSTD_freeCStream(w.ctx)))
 	w.ctx = nil
 	return err
+}
+
+// SetPledgedSrcSize declares the exact uncompressed frame size.
+// Must be called before the first Write, Flush, or Close.
+func (w *Writer) SetPledgedSrcSize(size int64) error {
+	if w.firstError != nil {
+		return w.firstError
+	}
+	if w.ctx == nil {
+		return errWriterClosed
+	}
+	if size < 0 {
+		err := fmt.Errorf("pledged src size must be non-negative: %d", size)
+		w.firstError = err
+		return err
+	}
+	if err := getError(int(C.ZSTD_CCtx_setPledgedSrcSize(w.ctx, C.ulonglong(size)))); err != nil {
+		w.firstError = err
+		return err
+	}
+	w.pledgedNonZero = size > 0
+	return nil
 }
 
 // Set the number of workers to run the compression in parallel using multiple threads
