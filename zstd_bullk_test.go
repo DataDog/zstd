@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -246,6 +247,49 @@ func TestBulkDecompressHighlyCompressable(t *testing.T) {
 	_, err = p.Decompress(dst, compressed)
 	if err != nil {
 		t.Errorf("failed to decompress: %s", err)
+	}
+}
+
+func TestBulkConcurrentReuse(t *testing.T) {
+	p := newBulkProcessor(t, dict, BestSpeed)
+	var wg sync.WaitGroup
+	for worker := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var compressed, decoded []byte
+			for i := range 100 {
+				src := bytes.Repeat([]byte{byte(worker), byte(i)}, i+1)
+				var err error
+				compressed, err = p.Compress(compressed, src)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				decoded, err = p.Decompress(decoded, compressed)
+				if err != nil || !bytes.Equal(decoded, src) {
+					t.Errorf("worker %d, iteration %d: round trip failed: %v", worker, i, err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestBulkReuseAfterError(t *testing.T) {
+	p := newBulkProcessor(t, dict, BestSpeed)
+	src := []byte("We're building a platform that engineers love to use.")
+	frame, err := p.Compress(nil, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Decompress(nil, frame[:len(frame)-1]); err == nil {
+		t.Fatal("expected error for truncated frame")
+	}
+	got, err := p.Decompress(nil, frame)
+	if err != nil || !bytes.Equal(got, src) {
+		t.Fatalf("round trip after failed decompression: got %q, err %v", got, err)
 	}
 }
 

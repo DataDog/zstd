@@ -7,6 +7,7 @@ import "C"
 import (
 	"errors"
 	"runtime"
+	"sync"
 	"unsafe"
 )
 
@@ -22,11 +23,12 @@ var (
 // it's recommended to digest the dictionary only once, since it's a costly operation.
 // NewBulkProcessor() will create a state from digesting a dictionary.
 // The resulting state can be used for future compression/decompression operations with very limited startup cost.
-// BulkProcessor can be created once and shared by multiple threads concurrently, since its usage is read-only.
+// BulkProcessor can be shared by concurrent callers. Each call has exclusive use of its context.
 // The state will be freed when gc cleans up BulkProcessor.
 type BulkProcessor struct {
-	cDict *C.struct_ZSTD_CDict_s
-	dDict *C.struct_ZSTD_DDict_s
+	cDict    *C.struct_ZSTD_CDict_s
+	dDict    *C.struct_ZSTD_DDict_s
+	contexts sync.Pool
 }
 
 // NewBulkProcessor creates a new BulkProcessor with a pre-trained dictionary and compression level
@@ -36,6 +38,13 @@ func NewBulkProcessor(dictionary []byte, compressionLevel int) (*BulkProcessor, 
 	}
 
 	p := &BulkProcessor{}
+	// Keep contexts local to this dictionary. Initialize each direction only
+	// on first use, and free the native memory when the pool drops an entry.
+	p.contexts.New = func() any {
+		c := new(ctx)
+		runtime.SetFinalizer(c, finalizeCtx)
+		return c
+	}
 	runtime.SetFinalizer(p, finalizeBulkProcessor)
 
 	p.cDict = C.ZSTD_createCDict(
@@ -68,14 +77,20 @@ func (p *BulkProcessor) Compress(dst, src []byte) ([]byte, error) {
 		dst = make([]byte, bound)
 	}
 
-	cctx := C.ZSTD_createCCtx()
+	c := p.contexts.Get().(*ctx)
+	if c.cctx == nil {
+		c.cctx = C.ZSTD_createCCtx()
+		if c.cctx == nil {
+			return nil, errors.New("zstd: cannot create compression context")
+		}
+	}
 	// We need unsafe.Pointer(&src[0]) in the Cgo call to avoid "Go pointer to Go pointer" panics.
 	// This means we need to special case empty input. See:
 	// https://github.com/golang/go/issues/14210#issuecomment-346402945
 	var cWritten C.size_t
 	if len(src) == 0 {
 		cWritten = C.ZSTD_compress_usingCDict(
-			cctx,
+			c.cctx,
 			unsafe.Pointer(&dst[0]),
 			C.size_t(len(dst)),
 			unsafe.Pointer(nil),
@@ -84,7 +99,7 @@ func (p *BulkProcessor) Compress(dst, src []byte) ([]byte, error) {
 		)
 	} else {
 		cWritten = C.ZSTD_compress_usingCDict(
-			cctx,
+			c.cctx,
 			unsafe.Pointer(&dst[0]),
 			C.size_t(len(dst)),
 			unsafe.Pointer(&src[0]),
@@ -93,7 +108,8 @@ func (p *BulkProcessor) Compress(dst, src []byte) ([]byte, error) {
 		)
 	}
 
-	C.ZSTD_freeCCtx(cctx)
+	p.contexts.Put(c)
+	runtime.KeepAlive(p)
 
 	written := int(cWritten)
 	if err := getError(written); err != nil {
@@ -128,16 +144,23 @@ func (p *BulkProcessor) Decompress(dst, src []byte) ([]byte, error) {
 		return dst, nil
 	}
 
-	dctx := C.ZSTD_createDCtx()
+	c := p.contexts.Get().(*ctx)
+	if c.dctx == nil {
+		c.dctx = C.ZSTD_createDCtx()
+		if c.dctx == nil {
+			return nil, errors.New("zstd: cannot create decompression context")
+		}
+	}
 	cWritten := C.ZSTD_decompress_usingDDict(
-		dctx,
+		c.dctx,
 		unsafe.Pointer(&dst[0]),
 		C.size_t(len(dst)),
 		unsafe.Pointer(&src[0]),
 		C.size_t(len(src)),
 		p.dDict,
 	)
-	C.ZSTD_freeDCtx(dctx)
+	p.contexts.Put(c)
+	runtime.KeepAlive(p)
 
 	written := int(cWritten)
 	if err := getError(written); err != nil {
